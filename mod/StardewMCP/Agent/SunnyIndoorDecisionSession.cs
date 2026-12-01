@@ -14,7 +14,7 @@ internal sealed class SunnyIndoorDecisionSession
 {
     private IndoorHistory history;
     private SunnyIndoorFacts? lastAcceptedFacts;
-    private (IndoorOfferBatch Batch, SunnyIndoorChoiceFacts Facts)? currentOffer;
+    private (SunnyIndoorObservation Observation, IndoorOfferBatch Batch)? currentOffer;
     private bool terminal;
 
     public SunnyIndoorDecisionSession(SunnyIndoorScope scope)
@@ -46,11 +46,13 @@ internal sealed class SunnyIndoorDecisionSession
         if (round.Batch is { } batch)
         {
             history = history with { Stay = null };
-            currentOffer = (batch, observation.ChoiceFacts);
+            currentOffer = (observation, batch);
         }
 
         return round;
     }
+
+    public (SunnyIndoorObservation Observation, IndoorOfferBatch Batch)? ReadOpenRound() => currentOffer;
 
     public SelectionResult Select(IndoorOfferBatch batch, IndoorIntention intention)
     {
@@ -61,7 +63,7 @@ internal sealed class SunnyIndoorDecisionSession
         currentOffer = null;
         if (intention.Intent == IndoorIntent.Stay)
         {
-            history = history with { Stay = new(batch.Revision, offer.Facts) };
+            history = history with { Stay = new(batch.Revision, offer.Observation.ChoiceFacts) };
             return SelectionResult.StayRecorded;
         }
 
