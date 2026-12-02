@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\StardewMCP\Agent\SunnyIndoorObservation.cs" Link="Mod\SunnyIndoorObservation.cs" />
+    <Compile Include="..\StardewMCP\Agent\SunnyIndoorChoices.cs" Link="Mod\SunnyIndoorChoices.cs" />
+    <Compile Include="..\StardewMCP\Agent\SunnyIndoorDecisionSession.cs" Link="Mod\SunnyIndoorDecisionSession.cs" />
+    <Compile Include="..\StardewMCP\Agent\SunnyIndoorDecisionContext.cs" Link="Mod\SunnyIndoorDecisionContext.cs" />
+    <Compile Include="..\StardewMCP\Agent\SunnyIndoorModelResponseHandoff.cs" Link="Mod\SunnyIndoorModelResponseHandoff.cs" />
+  </ItemGroup>
+</Project>

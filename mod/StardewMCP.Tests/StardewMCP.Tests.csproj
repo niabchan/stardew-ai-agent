@@ -34,6 +34,7 @@
     <Compile Include="..\StardewMCP\Agent\SunnyIndoorDecisionSession.cs" Link="Mod\SunnyIndoorDecisionSession.cs" />
     <Compile Include="..\StardewMCP\Agent\SunnyIndoorDecisionContext.cs" Link="Mod\SunnyIndoorDecisionContext.cs" />
     <Compile Include="..\StardewMCP\Agent\SunnyIndoorModelResponseHandoff.cs" Link="Mod\SunnyIndoorModelResponseHandoff.cs" />
+    <Compile Include="../SunnyG0/SunnyG0Request.cs" Link="SunnyG0/SunnyG0Request.cs" />
     <Compile Include="..\StardewMCP\PathSearch.cs" Link="Mod\PathSearch.cs" />
     <Compile Include="..\StardewMCP\Agent\ToolDef.cs" Link="Mod\ToolDef.cs" />
     <Compile Include="..\StardewMCP\Agent\ToolArgs.cs" Link="Mod\ToolArgs.cs" />
