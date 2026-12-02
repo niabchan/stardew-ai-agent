@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 namespace StardewMCP.Agent;
@@ -58,16 +59,23 @@ internal sealed class SunnyIndoorModelResponseHandoff
         if (response.All(c => c is ' ' or '\t' or '\r' or '\n'))
             return new(ModelResponseStatus.Absent);
 
-        string? label;
+        JsonDocument document;
         try
         {
-            using var document = JsonDocument.Parse(response, new JsonDocumentOptions { MaxDepth = MaxJsonDepth });
-            label = ReadLabel(document.RootElement);
+            document = JsonDocument.Parse(response, new JsonDocumentOptions { MaxDepth = MaxJsonDepth });
         }
         catch (JsonException)
         {
             return new(ModelResponseStatus.MalformedJson);
         }
+        catch (ArgumentException ex) when (ex.InnerException is EncoderFallbackException)
+        {
+            return new(ModelResponseStatus.MalformedJson);
+        }
+
+        string? label;
+        using (document)
+            label = ReadLabel(document.RootElement);
 
         foreach (var offer in View.Offers)
         {

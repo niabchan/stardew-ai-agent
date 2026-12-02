@@ -127,9 +127,27 @@ public class SunnyIndoorModelResponseHandoffTests
     [InlineData("{\"choice\":\"q3\"}", "InvalidChoice")]
     [InlineData("{\"choice\":\"\\uD800\"}", "InvalidChoice")]
     [InlineData("{\"cho\\uD800ice\":\"q1\"}", "InvalidChoice")]
+    [InlineData("{\"choice\":\"\\uDC00\"}", "InvalidChoice")]
+    [InlineData("{\"cho\\uDC00ice\":\"q1\"}", "InvalidChoice")]
     public void FailedResponsesLeaveTheBatchOpenAndRecordNoStay(string? response, string status)
     {
         AssertNoSelection(response, Enum.Parse<ModelResponseStatus>(status), Clear);
+    }
+
+    [Theory]
+    [InlineData(0xD800, true)]
+    [InlineData(0xDC00, true)]
+    [InlineData(0xD800, false)]
+    [InlineData(0xDC00, false)]
+    public void LiteralUnpairedSurrogateIsMalformedUnlessOversized(int codeUnit, bool inPropertyName)
+    {
+        var surrogate = (char)codeUnit;
+        var response = inPropertyName
+            ? "{\"cho" + surrogate + "ice\":\"q1\"}"
+            : "{\"choice\":\"" + surrogate + "\"}";
+
+        AssertNoSelection(response, ModelResponseStatus.MalformedJson, Clear);
+        AssertNoSelection(response.PadRight(257), ModelResponseStatus.Oversized, Clear);
     }
 
     [Fact]
