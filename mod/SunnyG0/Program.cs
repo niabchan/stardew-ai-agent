@@ -2,11 +2,28 @@ using System.Net;
 using StardewMCP.Agent;
 using SunnyG0;
 
-var result = await SunnyG0Request.RunEntryAsync(args, RunSyntheticRoundAsync);
+if (SunnyG0Request.IsTwoRoundMode(args))
+{
+    var bounded = await WithSyntheticFixtureAsync((adapter, facts, recall, cancellation) =>
+        adapter.RunTwoRoundsAsync(facts, ReadCredential, recall, cancellation));
+    foreach (var line in bounded.Diagnostics)
+        Console.WriteLine(line);
+    return bounded.Status == RequestStatus.Accepted ? 0 : 1;
+}
+
+var result = await SunnyG0Request.RunEntryAsync(args, () =>
+    WithSyntheticFixtureAsync((adapter, facts, recall, cancellation) =>
+    {
+        adapter.Observe(facts, PendingDisposition.NoUnresolvedWork);
+        return adapter.RunAsync(ReadCredential, recall, cancellation);
+    }));
 Console.WriteLine(result.Diagnostic);
 return result.Status is RequestStatus.Offline or RequestStatus.Accepted ? 0 : 1;
 
-static async Task<RequestResult> RunSyntheticRoundAsync()
+static string? ReadCredential() => Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+
+static async Task<T> WithSyntheticFixtureAsync<T>(
+    Func<SunnyG0Request, SunnyIndoorFacts, SunnyIndoorRecall, CancellationToken, Task<T>> run)
 {
     using var cancellation = new CancellationTokenSource();
     ConsoleCancelEventHandler onCancel = (_, args) =>
@@ -24,18 +41,16 @@ static async Task<RequestResult> RunSyntheticRoundAsync()
             AutomaticDecompression = DecompressionMethods.None,
             UseCookies = false
         });
-        adapter.Observe(new SunnyIndoorFacts(scope, Indoors: true, Revision: 9, Fresh: true,
+        var facts = new SunnyIndoorFacts(scope, Indoors: true, Revision: 9, Fresh: true,
             InTransition: false, WorldReady: true, InteractionReady: true, Posture: SunnyPosture.Standing,
-            CurrentChair: new(null, false), CandidateChairId: "synthetic-chair-b", CandidateChair: new(true, true)),
-            PendingDisposition.NoUnresolvedWork);
+            CurrentChair: new(null, false), CandidateChairId: "synthetic-chair-b", CandidateChair: new(true, true));
 
         var recall = new SunnyIndoorRecall(new SunnyIndoorHistoricalEntry[]
         {
             new SunnyIndoorHistoricalEntry.Selection(1, 7, SunnyHistoricalPostureIntention.Sit),
             new SunnyIndoorHistoricalEntry.ObservedPosture(2, 8, SunnyObservedPosture.Seated, 1)
         }, new[] { SunnyIndoorInterest.Seating });
-        return await adapter.RunAsync(() => Environment.GetEnvironmentVariable("OPENAI_API_KEY"),
-            recall, cancellation.Token);
+        return await run(adapter, facts, recall, cancellation.Token);
     }
     finally
     {
