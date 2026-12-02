@@ -38,6 +38,31 @@ internal sealed record RequestResult(
         $"elapsed_ms={Timing.ElapsedMilliseconds} headers_observed={(Timing.HeadersObserved ? "true" : "false")}";
 }
 
+internal sealed record TwoRoundResult(
+    RequestResult First, RoundStatus? Revision9 = null, RoundStatus? Revision10 = null,
+    RoundStatus? Revision11 = null, RequestResult? Second = null)
+{
+    public RequestStatus Status => (Second ?? First).Status;
+    public int Attempts => First.Attempts + (Second?.Attempts ?? 0);
+
+    public IEnumerable<string> Diagnostics
+    {
+        get
+        {
+            if (Revision9 is { } first)
+                yield return $"revision=9 synthetic_weather=Unknown round={first}";
+            yield return $"decision=1 {First.Diagnostic}";
+            if (Revision10 is { } held)
+                yield return $"revision=10 synthetic_weather=Unknown round={held}";
+            if (Revision11 is { } reopened)
+                yield return $"revision=11 synthetic_weather=Rain round={reopened}";
+            if (Second is { } second)
+                yield return $"decision=2 {second.Diagnostic}";
+            yield return $"local_attempts={Attempts}";
+        }
+    }
+}
+
 internal sealed class SunnyG0Request : IDisposable
 {
     internal const int MaxRequestBytes = 2048;
@@ -97,6 +122,56 @@ internal sealed class SunnyG0Request : IDisposable
             handoff = SunnyIndoorModelResponseHandoff.TryCreate(session, recall);
         }
 
+        return await SendAsync(handoff, readCredential, cancellation).ConfigureAwait(false);
+    }
+
+    internal async Task<TwoRoundResult> RunTwoRoundsAsync(
+        SunnyIndoorFacts initial, Func<string?> readCredential, SunnyIndoorRecall? recall,
+        CancellationToken cancellation = default)
+    {
+        initial = initial with { Revision = 9, Weather = SunnyWeather.Unknown };
+        RoundStatus firstRound;
+        SunnyIndoorModelResponseHandoff? firstHandoff;
+        lock (sessionLock)
+        {
+            if (started)
+                return new(new(RequestStatus.AlreadyRun));
+            started = true;
+            firstRound = session.Observe(initial, PendingDisposition.NoUnresolvedWork).Status;
+            firstHandoff = SunnyIndoorModelResponseHandoff.TryCreate(session, recall);
+        }
+
+        var first = await SendAsync(firstHandoff, readCredential, cancellation).ConfigureAwait(false);
+        if (first.Session != SelectionResult.StayRecorded)
+            return new(first, firstRound);
+        if (cancellation.IsCancellationRequested)
+            return new(first, firstRound, Second: new(RequestStatus.Cancelled));
+
+        RoundStatus held;
+        RoundStatus reopened;
+        SunnyIndoorModelResponseHandoff? secondHandoff;
+        lock (sessionLock)
+        {
+            held = session.Observe(initial with { Revision = 10 }, PendingDisposition.NoUnresolvedWork).Status;
+            if (held != RoundStatus.HeldByStay)
+                return new(first, firstRound, held, Second: new(RequestStatus.NoOpenRound));
+
+            // The caller supplies Rain and pending disposition independently of the model reply.
+            reopened = session.Observe(initial with { Revision = 11, Weather = SunnyWeather.Rain },
+                PendingDisposition.NoUnresolvedWork).Status;
+            secondHandoff = SunnyIndoorModelResponseHandoff.TryCreate(session, recall);
+        }
+
+        var second = await SendAsync(secondHandoff, readCredential, cancellation).ConfigureAwait(false);
+        return new(first, firstRound, held, reopened, second);
+    }
+
+    internal static bool IsTwoRoundMode(string[] args) =>
+        args.Length == 1 && string.Equals(args[0], "--live-two-rounds", StringComparison.Ordinal);
+
+    private async Task<RequestResult> SendAsync(SunnyIndoorModelResponseHandoff? handoff,
+        Func<string?> readCredential, CancellationToken cancellation)
+    {
         if (handoff is null)
             return new(RequestStatus.NoOpenRound);
         byte[] body;
