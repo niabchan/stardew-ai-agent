@@ -19,16 +19,23 @@ internal enum RequestStatus
     InvalidEnvelope, Refused, Incomplete, UnexpectedTool, InvalidDecision, SessionRejected, Accepted
 }
 
+internal readonly record struct AttemptTiming(TimeSpan Elapsed, bool HeadersObserved)
+{
+    public long ElapsedMilliseconds => Elapsed.Ticks / TimeSpan.TicksPerMillisecond;
+}
+
 internal sealed record RequestResult(
     RequestStatus Status, int Attempts = 0, ModelResponseStatus? Handoff = null,
     SelectionResult? Session = null, IndoorIntent? Intention = null,
-    string? Model = null, int? PromptTokens = null, int? CompletionTokens = null)
+    string? Model = null, int? PromptTokens = null, int? CompletionTokens = null,
+    AttemptTiming Timing = default)
 {
     public string Diagnostic =>
         $"status={Status} attempts={Attempts} handoff={Handoff?.ToString() ?? "unknown"} " +
         $"session={Session?.ToString() ?? "unknown"} intention={Intention?.ToString().ToUpperInvariant() ?? "unknown"} " +
         $"model={Model ?? "unknown"} prompt_tokens={PromptTokens?.ToString() ?? "unknown"} " +
-        $"completion_tokens={CompletionTokens?.ToString() ?? "unknown"}";
+        $"completion_tokens={CompletionTokens?.ToString() ?? "unknown"} " +
+        $"elapsed_ms={Timing.ElapsedMilliseconds} headers_observed={(Timing.HeadersObserved ? "true" : "false")}";
 }
 
 internal sealed class SunnyG0Request : IDisposable
@@ -52,14 +59,14 @@ internal sealed class SunnyG0Request : IDisposable
     private readonly object sessionLock = new();
     private readonly SunnyIndoorDecisionSession session;
     private readonly HttpClient client;
-    private readonly TimeSpan deadline;
+    internal TimeSpan Deadline { get; }
     private bool started;
 
     public SunnyG0Request(SunnyIndoorScope scope, HttpMessageHandler handler, TimeSpan? deadline = null)
     {
         session = new(scope);
         client = new(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        this.deadline = deadline ?? TimeSpan.FromSeconds(30);
+        Deadline = deadline ?? TimeSpan.FromSeconds(120);
     }
 
     // Entry-point gate. The live composition, including its credential callback, stays lazy.
@@ -116,9 +123,9 @@ internal sealed class SunnyG0Request : IDisposable
         request.Content = new ByteArrayContent(body);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
-        using var timeout = new CancellationTokenSource(deadline);
+        using var timeout = new CancellationTokenSource(Deadline);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeout.Token);
-        var elapsed = Stopwatch.StartNew();
+        var observation = new AttemptObservation();
         if (cancellation.IsCancellationRequested)
             return new(RequestStatus.Cancelled);
         if (timeout.IsCancellationRequested)
@@ -128,7 +135,7 @@ internal sealed class SunnyG0Request : IDisposable
         Envelope envelope;
         try
         {
-            envelope = await ReadEnvelopeAsync(request, stop.Token).WaitAsync(stop.Token).ConfigureAwait(false);
+            envelope = await ReadEnvelopeAsync(request, stop.Token, observation).WaitAsync(stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -137,14 +144,15 @@ internal sealed class SunnyG0Request : IDisposable
 
         lock (sessionLock)
         {
+            var timing = observation.Finish();
             if (cancellation.IsCancellationRequested)
-                return new(RequestStatus.Cancelled, 1);
-            if (timeout.IsCancellationRequested || elapsed.Elapsed >= deadline)
-                return new(RequestStatus.Timeout, 1);
+                return new(RequestStatus.Cancelled, 1, Timing: timing);
+            if (timeout.IsCancellationRequested || timing.Elapsed >= Deadline)
+                return new(RequestStatus.Timeout, 1, Timing: timing);
 
             if (envelope.Failure is { } failure)
                 return new(failure, 1, Model: envelope.Model, PromptTokens: envelope.PromptTokens,
-                    CompletionTokens: envelope.CompletionTokens);
+                    CompletionTokens: envelope.CompletionTokens, Timing: timing);
 
             // This check-and-submit path is the only publication point for the reply.
             var result = handoff.Complete(envelope.Content);
@@ -161,7 +169,7 @@ internal sealed class SunnyG0Request : IDisposable
                 _ => (IndoorIntent?)null
             };
             return new(status, 1, result.Status, result.Selection, intention,
-                envelope.Model, envelope.PromptTokens, envelope.CompletionTokens);
+                envelope.Model, envelope.PromptTokens, envelope.CompletionTokens, timing);
         }
     }
 
@@ -262,12 +270,41 @@ internal sealed class SunnyG0Request : IDisposable
     private sealed record Envelope(RequestStatus? Failure, string? Content = null,
         string? Model = null, int? PromptTokens = null, int? CompletionTokens = null);
 
-    private async Task<Envelope> ReadEnvelopeAsync(HttpRequestMessage request, CancellationToken stop)
+    private sealed class AttemptObservation
+    {
+        private readonly object gate = new();
+        private readonly Stopwatch elapsed = Stopwatch.StartNew();
+        private bool headersObserved;
+        private bool finished;
+
+        public void ObserveHeaders()
+        {
+            lock (gate)
+            {
+                if (!finished)
+                    headersObserved = true;
+            }
+        }
+
+        public AttemptTiming Finish()
+        {
+            lock (gate)
+            {
+                finished = true;
+                elapsed.Stop();
+                return new(elapsed.Elapsed, headersObserved);
+            }
+        }
+    }
+
+    private async Task<Envelope> ReadEnvelopeAsync(
+        HttpRequestMessage request, CancellationToken stop, AttemptObservation observation)
     {
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, stop)
                 .ConfigureAwait(false);
+            observation.ObserveHeaders();
             stop.ThrowIfCancellationRequested();
             if (!response.IsSuccessStatusCode)
                 return new(RequestStatus.ProviderError);

@@ -20,6 +20,15 @@ public sealed class SunnyG0RequestTests
         InTransition: false, WorldReady: true, InteractionReady: true, Posture: SunnyPosture.Standing,
         CurrentChair: new(null, false), CandidateChairId: "synthetic-chair-b", CandidateChair: new(true, true));
 
+    [Fact]
+    public void DefaultDeadlineIs120SecondsWithoutStartingAnAttempt()
+    {
+        var handler = Fake("");
+        using var adapter = Open(handler);
+        Assert.Equal(TimeSpan.FromSeconds(120), adapter.Deadline);
+        Assert.Equal(0, handler.Sends);
+    }
+
     [Theory]
     [InlineData("q1", "StayRecorded", "Stay")]
     [InlineData("q2", "PostureSelectedNotExecuted", "Sit")]
@@ -37,6 +46,7 @@ public sealed class SunnyG0RequestTests
         Assert.Equal(123, result.PromptTokens);
         Assert.Equal(8, result.CompletionTokens);
         Assert.Equal(1, result.Attempts);
+        AssertTiming(result, headersObserved: true);
         Assert.Equal(1, handler.Sends);
         Assert.Equal("POST", handler.Method);
         Assert.Equal("https://api.openai.com/v1/chat/completions", handler.Uri);
@@ -71,6 +81,22 @@ public sealed class SunnyG0RequestTests
         Assert.Equal(1, handler.Sends);
     }
 
+    [Fact]
+    public async Task StandaloneSyntheticFixtureSends1414Bytes()
+    {
+        var handler = Fake(Reply("{\"choice\":\"q1\"}"));
+        using var adapter = Open(handler);
+        var recall = new SunnyIndoorRecall(new SunnyIndoorHistoricalEntry[]
+        {
+            new SunnyIndoorHistoricalEntry.Selection(1, 7, SunnyHistoricalPostureIntention.Sit),
+            new SunnyIndoorHistoricalEntry.ObservedPosture(2, 8, SunnyObservedPosture.Seated, 1)
+        }, new[] { SunnyIndoorInterest.Seating });
+
+        Assert.Equal(RequestStatus.Accepted, (await adapter.RunAsync(() => FakeKey, recall)).Status);
+        Assert.Equal(1414, handler.Body!.Length);
+        Assert.Equal(1, handler.Sends);
+    }
+
     [Theory]
     [InlineData()]
     [InlineData("--LIVE-ONCE")]
@@ -81,6 +107,8 @@ public sealed class SunnyG0RequestTests
         var result = await SunnyG0Request.RunEntryAsync(args, () => throw new Exception("Live composition invoked"));
         Assert.Equal(args.Length == 0 ? RequestStatus.Offline : RequestStatus.InvalidArguments, result.Status);
         Assert.Equal(0, result.Attempts);
+        Assert.Equal(default(AttemptTiming), result.Timing);
+        AssertTiming(result, headersObserved: false);
     }
 
     [Fact]
@@ -287,26 +315,43 @@ public sealed class SunnyG0RequestTests
         var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(cancel ? RequestStatus.Cancelled : RequestStatus.Timeout, result.Status);
         Assert.Equal(1, result.Attempts);
+        AssertTiming(result, headersObserved: false);
+        if (!cancel)
+            Assert.True(result.Timing.ElapsedMilliseconds > 0);
+        var terminalDiagnostic = result.Diagnostic;
         using var late = new DelayedBody(Reply("{\"choice\":\"q2\"}"));
         reply.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(late) });
         await late.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(late.Reading.Task.IsCompleted);
-        AssertRoundStillOpen(adapter);
+        Assert.Equal(terminalDiagnostic, result.Diagnostic);
+        await AssertNoSelectionOrRetry(adapter, handler, result);
     }
 
-    [Fact]
-    public async Task TotalDeadlineCoversBodyAndRejectsLateRead()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationOrTotalDeadlineCoversBodyAndRejectsLateRead(bool cancel)
     {
         using var stream = new DelayedBody(Reply("{\"choice\":\"q2\"}"));
         var handler = new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             { Content = new StreamContent(stream) }));
-        using var adapter = Open(handler, TimeSpan.FromMilliseconds(200));
-        var run = adapter.RunAsync(() => FakeKey);
+        using var adapter = Open(handler, cancel ? TimeSpan.FromSeconds(10) : TimeSpan.FromMilliseconds(200));
+        using var cancellation = new CancellationTokenSource();
+        var run = adapter.RunAsync(() => FakeKey, cancellation: cancellation.Token);
         await stream.Reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(RequestStatus.Timeout, (await run.WaitAsync(TimeSpan.FromSeconds(5))).Status);
+        if (cancel)
+            cancellation.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancel ? RequestStatus.Cancelled : RequestStatus.Timeout, result.Status);
+        Assert.Equal(1, result.Attempts);
+        AssertTiming(result, headersObserved: true);
+        if (!cancel)
+            Assert.True(result.Timing.ElapsedMilliseconds > 0);
+        var terminalDiagnostic = result.Diagnostic;
         stream.Release.SetResult(true);
         await stream.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        AssertRoundStillOpen(adapter);
+        Assert.Equal(terminalDiagnostic, result.Diagnostic);
+        await AssertNoSelectionOrRetry(adapter, handler, result);
     }
 
     [Fact]
@@ -330,20 +375,48 @@ public sealed class SunnyG0RequestTests
     [InlineData("body", "InvalidDecision")]
     public async Task DiagnosticsExcludeRawResponseErrorsAndCredentials(string kind, string status)
     {
+        HttpResponseMessage ResponseWithRawHeader(string body, HttpStatusCode code = HttpStatusCode.OK)
+        {
+            var response = Response(body, code);
+            response.Headers.Add("X-Fake-Private-Header", "raw-header-secret");
+            return response;
+        }
+
         var handler = kind switch
         {
             "transport" => new Handler(_ => throw new HttpRequestException("raw-secret " + FakeKey)),
-            "http" => new Handler(_ => Task.FromResult(Response("raw-secret", HttpStatusCode.BadRequest))),
-            _ => Fake(Reply("raw-secret", model: "raw-secret"))
+            "http" => new Handler(_ => Task.FromResult(ResponseWithRawHeader("raw-secret", HttpStatusCode.BadRequest))),
+            _ => new Handler(_ => Task.FromResult(ResponseWithRawHeader(Reply("raw-secret", model: "raw-secret"))))
         };
         using var adapter = Open(handler);
         var result = await adapter.RunAsync(() => FakeKey);
         Assert.Equal(status, result.Status.ToString());
+        AssertTiming(result, headersObserved: kind != "transport");
         Assert.DoesNotContain("raw-secret", result.Diagnostic);
+        Assert.DoesNotContain("X-Fake-Private-Header", result.Diagnostic);
+        Assert.DoesNotContain("raw-header-secret", result.Diagnostic);
         Assert.DoesNotContain(FakeKey, result.Diagnostic);
         Assert.Contains("model=unknown", result.Diagnostic);
         Assert.Null(result.Intention);
         AssertRoundStillOpen(adapter);
+    }
+
+    private static void AssertTiming(RequestResult result, bool headersObserved)
+    {
+        Assert.True(result.Timing.ElapsedMilliseconds >= 0);
+        Assert.Equal(headersObserved, result.Timing.HeadersObserved);
+        Assert.EndsWith($"elapsed_ms={result.Timing.ElapsedMilliseconds} " +
+            $"headers_observed={(headersObserved ? "true" : "false")}", result.Diagnostic);
+    }
+
+    private static async Task AssertNoSelectionOrRetry(SunnyG0Request adapter, Handler handler, RequestResult result)
+    {
+        Assert.Null(result.Handoff);
+        Assert.Null(result.Session);
+        Assert.Null(result.Intention);
+        AssertRoundStillOpen(adapter);
+        Assert.Equal(RequestStatus.AlreadyRun, (await adapter.RunAsync(() => throw new Exception())).Status);
+        Assert.Equal(1, handler.Sends);
     }
 
     // A new observation would be unavailable after terminal SIT or held after STAY.
