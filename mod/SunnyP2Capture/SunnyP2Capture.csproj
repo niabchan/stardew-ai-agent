@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+
+  <!-- Explicit compile-only inputs. This project has no manifest or deployment targets. -->
+  <ItemGroup>
+    <Compile Include="PassiveP2Source.cs" />
+    <Compile Include="CaptureWindow.cs" />
+    <Compile Include="../StardewMCP/Agent/SunnyIndoorObservation.cs" Link="SunnyIndoorObservation.cs" />
+    <Reference Include="Stardew Valley" HintPath="$(SunnyGameReferences)/Stardew Valley.dll" Private="false" />
+    <Reference Include="StardewModdingAPI" HintPath="$(SunnyGameReferences)/StardewModdingAPI.dll" Private="false" />
+    <Reference Include="MonoGame.Framework" HintPath="$(SunnyGameReferences)/MonoGame.Framework.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(SunnyGameReferences)' == '' or !Exists('$(SunnyGameReferences)/Stardew Valley.dll') or !Exists('$(SunnyGameReferences)/StardewModdingAPI.dll') or !Exists('$(SunnyGameReferences)/MonoGame.Framework.dll')"
+           Text="Sunny P2 source requires explicitly supplied real game and SMAPI reference assemblies." />
+  </Target>
+</Project>
