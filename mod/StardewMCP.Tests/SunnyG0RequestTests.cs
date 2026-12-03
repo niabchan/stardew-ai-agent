@@ -11,11 +11,16 @@ using System.Threading.Tasks;
 using StardewMCP.Agent;
 using SunnyG0;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace StardewMCP.Tests;
 
 public sealed class SunnyG0RequestTests
 {
+    private readonly ITestOutputHelper output;
+
+    public SunnyG0RequestTests(ITestOutputHelper output) => this.output = output;
+
     private const string FakeKey = "fake-key-do-not-log";
     private static readonly SunnyIndoorScope Scope = new(2, "synthetic-player", "synthetic-scene", "synthetic-load");
     private static readonly SunnyIndoorFacts Facts = new(Scope, Indoors: true, Revision: 9, Fresh: true,
@@ -825,6 +830,377 @@ public sealed class SunnyG0RequestTests
             Assert.Equal(RequestStatus.AlreadyRun, feedback.Status);
             Assert.Equal(0, world.Reads);
             Assert.Equal(1, handler.Sends);
+        }
+    }
+
+    [Theory]
+    [InlineData("111", 0, "9,11,13", "1,2", "STAY")]
+    [InlineData("112", 0, "9,11,13", "1,2", "SIT")]
+    [InlineData("121", 1, "9,11,12", "1,2,3,4", "STAY")]
+    [InlineData("122", 1, "9,11,12", "1,2,3,4", "STAND")]
+    [InlineData("211", 1, "9,10,12", "1,2,3,4", "STAY")]
+    [InlineData("212", 1, "9,10,12", "1,2,3,4", "STAND")]
+    [InlineData("221", 2, "9,10,11", "3,4,5,6", "STAY")]
+    [InlineData("222", 2, "9,10,11", "3,4,5,6", "SIT")]
+    public async Task BoundedLifeCoversEveryVoluntaryTrace(string labels, int effects, string revisions,
+        string lastRecall, string finalIntention)
+    {
+        var bodies = new List<byte[]>();
+        var world = new LifeWorld();
+        var credentials = 0;
+        Handler handler = null!;
+        handler = new Handler(_ =>
+        {
+            bodies.Add(handler.Body!);
+            return Task.FromResult(Response(Reply("{\"choice\":\"q" + labels[handler.Sends - 1] + "\"}")));
+        });
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var life = await adapter.RunBoundedLifeAsync(world, () =>
+        {
+            Assert.Equal(handler.Sends, credentials++);
+            return FakeKey;
+        }, FeedbackRecall());
+
+        Assert.Equal(RequestStatus.Accepted, life.Status);
+        Assert.Equal(3, handler.Sends);
+        Assert.Equal(3, credentials);
+        Assert.Equal(3, life.LocalAttempts);
+        Assert.Equal(effects, life.SyntheticAttempts);
+        Assert.Equal(5, world.Reads);
+        Assert.Equal(effects, world.Attempts.Count);
+        Assert.Contains(life.Diagnostics, line => line.StartsWith("decision=3 ") && line.Contains($"intention={finalIntention}"));
+        Assert.StartsWith("stop=decision_limit ", life.Diagnostics.Last());
+        Assert.DoesNotContain(life.Diagnostics, line => line.Contains(FakeKey) || line.Contains(Scope.LoadId!));
+
+        var expectedRevisions = revisions.Split(',').Select(long.Parse).ToArray();
+        Assert.Equal(effects, life.Diagnostics.Count(line => line.Contains(" predecessor=")));
+        Assert.Equal(2 - effects, life.Diagnostics.Count(line => line.EndsWith("round=HeldByStay")));
+        var episode = 1;
+        var weatherChanges = 0;
+        var seated = false;
+        int historyCount = 2;
+        for (var i = 0; i < bodies.Count; i++)
+        {
+            Assert.True(SunnyG0Request.WithinRequestBudget(bodies[i].Length));
+            using var projection = ReadFeedbackProjection(bodies[i]);
+            var root = projection.RootElement;
+            var current = root.GetProperty("current");
+            var offers = root.GetProperty("offers");
+            Assert.Equal(seated ? "Seated" : "Standing", current.GetProperty("posture").GetString());
+            Assert.Equal(new[] { "Unknown", "Rain", "Sunny" }[weatherChanges], current.GetProperty("weather").GetString());
+            Assert.Equal("STAY", offers[0].GetProperty("intention").GetString());
+            Assert.Equal("q1", offers[0].GetProperty("label").GetString());
+            Assert.Equal(seated ? "STAND" : "SIT", offers[1].GetProperty("intention").GetString());
+            Assert.Equal("q2", offers[1].GetProperty("label").GetString());
+            Assert.Equal("chair-b", offers[1].GetProperty("chairId").GetString());
+            Assert.Contains(life.Diagnostics, line => line.StartsWith($"episode={episode} revision={expectedRevisions[i]} ") &&
+                line.EndsWith("round=Open"));
+
+            var projected = root.GetProperty("history").EnumerateArray().ToArray();
+            var expected = life.History.Take(historyCount).TakeLast(4).ToArray();
+            Assert.Equal(expected.Select(entry => entry.SourceKey),
+                projected.Select(entry => entry.GetProperty("sourceKey").GetInt64()));
+            for (var j = 0; j < expected.Length; j++)
+            {
+                Assert.Equal(expected[j].SourceRevision, projected[j].GetProperty("sourceRevision").GetInt64());
+                if (expected[j] is SunnyIndoorHistoricalEntry.ObservedPosture observed)
+                    Assert.Equal(observed.RelatedSelectionKey, projected[j].GetProperty("relatedSelectionKey").GetInt64());
+                else
+                    Assert.Equal("SelectedNotExecuted", projected[j].GetProperty("disposition").GetString());
+            }
+            if (i == 2)
+            {
+                Assert.Equal(lastRecall, string.Join(",", expected.Select(entry => entry.SourceKey)));
+                break;
+            }
+
+            if (labels[i] == '1')
+            {
+                weatherChanges++;
+                continue;
+            }
+
+            var attempt = world.Attempts[episode - 1];
+            Assert.Equal((episode, new IndoorIntention(seated ? IndoorIntent.Stand : IndoorIntent.Sit,
+                "synthetic-chair-b"), Scope, expectedRevisions[i]), attempt);
+            var selection = Assert.IsType<SunnyIndoorHistoricalEntry.Selection>(life.History[historyCount++]);
+            var feedback = Assert.IsType<SunnyIndoorHistoricalEntry.ObservedPosture>(life.History[historyCount++]);
+            Assert.Equal(expectedRevisions[i], selection.SourceRevision);
+            Assert.Equal(expectedRevisions[i] + 1, feedback.SourceRevision);
+            Assert.Equal(selection.SourceKey, feedback.RelatedSelectionKey);
+            Assert.Equal(seated ? SunnyObservedPosture.Standing : SunnyObservedPosture.Seated, feedback.Posture);
+            seated = !seated;
+            Assert.Contains($"episode={episode + 1} predecessor={episode} revision={feedback.SourceRevision}", life.Diagnostics);
+            episode++;
+        }
+
+        Assert.Equal(historyCount + (labels[2] == '2' ? 1 : 0), life.History.Count);
+        Assert.Equal(Enumerable.Range(1, life.History.Count).Select(key => (long)key),
+            life.History.Select(entry => entry.SourceKey));
+        if (labels[2] == '2')
+            Assert.Equal(expectedRevisions[2], Assert.IsType<SunnyIndoorHistoricalEntry.Selection>(life.History.Last()).SourceRevision);
+
+        output.WriteLine($"HTTP request bytes for {labels}: {string.Join(", ", bodies.Select(body => body.Length))}");
+        Assert.InRange(bodies.Sum(body => body.Length + 512), 1, 12288);
+        Assert.Equal(192, handler.Sends * SunnyG0Request.MaxCompletionTokens);
+        Assert.Equal(RequestStatus.AlreadyRun, (await adapter.RunAsync(() => throw new Exception())).Status);
+        Assert.Equal(RequestStatus.AlreadyRun,
+            (await adapter.RunFeedbackAsync(world, () => throw new Exception(), FeedbackRecall())).Status);
+        Assert.Equal(RequestStatus.AlreadyRun,
+            (await adapter.RunTwoRoundsAsync(Facts, () => throw new Exception(), FeedbackRecall())).Status);
+        Assert.Equal(RequestStatus.AlreadyRun,
+            (await adapter.RunBoundedLifeAsync(world, () => throw new Exception(), FeedbackRecall())).Status);
+    }
+
+    [Theory]
+    [InlineData(1, "ack-only")]
+    [InlineData(1, "wrong-chair")]
+    [InlineData(1, "stale")]
+    [InlineData(1, "unknown")]
+    [InlineData(1, "unavailable")]
+    [InlineData(1, "wrong-scope")]
+    [InlineData(1, "same-revision")]
+    [InlineData(1, "pending")]
+    [InlineData(1, "contradictory")]
+    [InlineData(2, "ack-only")]
+    [InlineData(2, "wrong-chair")]
+    [InlineData(2, "stale")]
+    [InlineData(2, "unknown")]
+    [InlineData(2, "unavailable")]
+    [InlineData(2, "wrong-scope")]
+    [InlineData(2, "same-revision")]
+    [InlineData(2, "pending")]
+    [InlineData(2, "contradictory")]
+    public async Task BoundedLifeUnresolvedEffectsNeverOpenSuccessors(int faultAt, string fault)
+    {
+        var world = new LifeWorld(faultAt, fault);
+        var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var life = await adapter.RunBoundedLifeAsync(world, () => FakeKey, FeedbackRecall());
+
+        Assert.Equal(RequestStatus.FeedbackUnresolved, life.Status);
+        Assert.Equal(faultAt, handler.Sends);
+        Assert.Equal(faultAt, life.SyntheticAttempts);
+        Assert.Equal(2 * faultAt + 1, world.Reads);
+        Assert.Equal(2 * faultAt + 1, life.History.Count);
+        Assert.IsType<SunnyIndoorHistoricalEntry.Selection>(life.History.Last());
+        Assert.Equal(faultAt - 1, life.Diagnostics.Count(line => line.Contains(" predecessor=")));
+        Assert.DoesNotContain(life.Diagnostics, line => line.Contains("private-chair") || line.Contains("private-other"));
+        Assert.Equal(RoundStatus.Unavailable, adapter.Observe(Facts with { Revision = 99 },
+            PendingDisposition.NoUnresolvedWork).Status);
+    }
+
+    [Theory]
+    [InlineData(2, 1, 0, 3)]
+    [InlineData(3, 1, 1, 4)]
+    [InlineData(4, 2, 1, 5)]
+    [InlineData(5, 2, 2, 6)]
+    public async Task BoundedLifeCancellationRetainsEstablishedFacts(int read, int sends, int attempts, int history)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var world = new LifeWorld(onRead: number =>
+        {
+            if (number == read)
+                cancellation.Cancel();
+        });
+        var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var life = await adapter.RunBoundedLifeAsync(world, () => FakeKey, FeedbackRecall(), cancellation.Token);
+        Assert.Equal(RequestStatus.Cancelled, life.Status);
+        Assert.Equal(sends, handler.Sends);
+        Assert.Equal(attempts, life.SyntheticAttempts);
+        Assert.Equal(history, life.History.Count);
+        Assert.Equal(sends - 1, life.Diagnostics.Count(line => line.Contains(" predecessor=")));
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    public async Task BoundedLifeRejectsLateOrInvalidLaterDecisions(int failedSend, bool late)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var reply = NewReplySource();
+        var sending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Handler handler = null!;
+        handler = new Handler(_ =>
+        {
+            if (handler.Sends != failedSend)
+                return Task.FromResult(Response(Reply("{\"choice\":\"q2\"}")));
+            sending.SetResult(true);
+            return late ? reply.Task : Task.FromResult(Response(Reply("{\"choice\":\"private-invalid-label\"}")));
+        });
+        var world = new LifeWorld();
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var run = adapter.RunBoundedLifeAsync(world, () => FakeKey, FeedbackRecall(), cancellation.Token);
+        Assert.Same(sending.Task, await Task.WhenAny(sending.Task, run).WaitAsync(TimeSpan.FromSeconds(10)));
+        if (late)
+            cancellation.Cancel();
+        var life = await run;
+        if (late)
+            reply.SetResult(Response(Reply("{\"choice\":\"q2\"}")));
+        Assert.Equal(late ? RequestStatus.Cancelled : RequestStatus.InvalidDecision, life.Status);
+        Assert.Equal(failedSend, handler.Sends);
+        Assert.Equal(failedSend - 1, world.Attempts.Count);
+        Assert.Equal(2 * failedSend, life.History.Count);
+        Assert.DoesNotContain(life.Diagnostics, line => line.Contains("private-invalid-label"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task BoundedLifeStopsOnMissingCredentialWithoutCountingDispatch(int unavailableAt)
+    {
+        var world = new LifeWorld();
+        var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var credentialReads = 0;
+        var life = await adapter.RunBoundedLifeAsync(world,
+            () => ++credentialReads == unavailableAt ? null : FakeKey, FeedbackRecall());
+        Assert.Equal(RequestStatus.MissingCredential, life.Status);
+        Assert.Equal(unavailableAt, credentialReads);
+        Assert.Equal(unavailableAt - 1, handler.Sends);
+        Assert.Equal(handler.Sends, life.LocalAttempts);
+        Assert.Equal(handler.Sends, life.SyntheticAttempts);
+    }
+
+    [Fact]
+    public async Task BoundedLifeRejectsResponseBoundToReplacedOffer()
+    {
+        SunnyG0Request? adapterForReplacement = null;
+        var sends = 0;
+        var handler = new Handler(_ =>
+        {
+            if (++sends == 1)
+                return Task.FromResult(Response(Reply("{\"choice\":\"q1\"}")));
+
+            Assert.Equal(RoundStatus.Open, adapterForReplacement!.Observe(
+                Facts with { Revision = 12, Weather = SunnyWeather.Sunny }, PendingDisposition.NoUnresolvedWork).Status);
+            return Task.FromResult(Response(Reply("{\"choice\":\"q2\"}")));
+        });
+        using var adapter = new SunnyG0Request(Scope, handler);
+        adapterForReplacement = adapter;
+        var world = new LifeWorld();
+        var life = await adapter.RunBoundedLifeAsync(world, () => FakeKey, FeedbackRecall());
+        Assert.Equal(RequestStatus.SessionRejected, life.Status);
+        Assert.Equal(2, life.LocalAttempts);
+        Assert.Equal(2, life.History.Count);
+        Assert.Empty(world.Attempts);
+    }
+
+    [Theory]
+    [InlineData("bad-weather", "q1", "NoOpenRound")]
+    [InlineData("precondition", "q2", "FeedbackUnresolved")]
+    [InlineData("bad-initial", "q2", "NoOpenRound")]
+    public async Task BoundedLifeInvalidEvidenceStopsBeforeAnotherDispatch(string fault, string choice, string status)
+    {
+        var handler = Fake(Reply("{\"choice\":\"" + choice + "\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var world = new LifeWorld(fault: fault);
+        var credentials = 0;
+        var life = await adapter.RunBoundedLifeAsync(world, () => { credentials++; return FakeKey; }, FeedbackRecall());
+        Assert.Equal(status, life.Status.ToString());
+        Assert.Equal(fault == "bad-initial" ? 0 : 1, life.LocalAttempts);
+        Assert.Equal(life.LocalAttempts, handler.Sends);
+        Assert.Equal(life.LocalAttempts, credentials);
+        Assert.Empty(world.Attempts);
+    }
+
+    [Theory]
+    [InlineData("--live-bounded-life", true)]
+    [InlineData("--LIVE-BOUNDED-LIFE", false)]
+    [InlineData("--live-bounded-life ", false)]
+    [InlineData("--live-once", false)]
+    [InlineData("--live-two-rounds", false)]
+    [InlineData("--live-feedback-once", false)]
+    public void BoundedLifeRequiresExactSoleOptIn(string flag, bool valid)
+    {
+        Assert.Equal(valid, SunnyG0Request.IsBoundedLifeMode(new[] { flag }));
+        Assert.False(SunnyG0Request.IsBoundedLifeMode(Array.Empty<string>()));
+        Assert.False(SunnyG0Request.IsBoundedLifeMode(new[] { flag, "--live-once" }));
+    }
+
+    [Theory]
+    [InlineData("--live-once")]
+    [InlineData("--live-two-rounds")]
+    [InlineData("--live-feedback-once")]
+    public async Task EarlierModesConsumeSharedBoundedLifeAdmission(string mode)
+    {
+        var handler = Fake(Reply("{\"choice\":\"q1\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        if (mode == "--live-once")
+        {
+            adapter.Observe(Facts, PendingDisposition.NoUnresolvedWork);
+            await adapter.RunAsync(() => FakeKey);
+        }
+        else if (mode == "--live-two-rounds")
+            await adapter.RunTwoRoundsAsync(Facts, () => FakeKey, FeedbackRecall());
+        else
+            await adapter.RunFeedbackAsync(new LifeWorld(), () => FakeKey, FeedbackRecall());
+
+        var world = new LifeWorld();
+        var life = await adapter.RunBoundedLifeAsync(world, () => throw new Exception(), FeedbackRecall());
+        Assert.Equal(RequestStatus.AlreadyRun, life.Status);
+        Assert.Equal(0, world.Reads);
+        Assert.Equal(0, life.LocalAttempts);
+    }
+
+    private sealed class LifeWorld : SyntheticPostureWorld
+    {
+        private readonly int faultAt;
+        private readonly string? fault;
+        private readonly Action<int>? onRead;
+
+        public LifeWorld(int faultAt = 0, string? fault = null, Action<int>? onRead = null) : base(Facts)
+        {
+            this.faultAt = faultAt;
+            this.fault = fault;
+            this.onRead = onRead;
+        }
+
+        public List<(int Id, IndoorIntention Selection, SunnyIndoorScope Scope, long Revision)> Attempts { get; } = new();
+        public int Reads { get; private set; }
+
+        public override bool AttemptSit(SyntheticSitAttempt attempt)
+        {
+            Attempts.Add((attempt.Id, attempt.Selection, attempt.Scope, attempt.Revision));
+            return SkipEffect || base.AttemptSit(attempt);
+        }
+
+        public override bool AttemptStand(SyntheticStandAttempt attempt)
+        {
+            Attempts.Add((attempt.Id, attempt.Selection, attempt.Scope, attempt.Revision));
+            return SkipEffect || base.AttemptStand(attempt);
+        }
+
+        private bool SkipEffect => Attempts.Count == faultAt && fault == "ack-only";
+
+        public override SyntheticPostureSample Read()
+        {
+            var sample = base.Read();
+            Reads++;
+            onRead?.Invoke(Reads);
+            if ((fault == "bad-initial" && Reads == 1) || (fault == "precondition" && Reads == 2))
+                return sample with { Pending = PendingDisposition.Unknown };
+            if (fault == "bad-weather" && Reads == 3)
+                return sample with { Facts = sample.Facts! with { Weather = SunnyWeather.Unknown } };
+            if (Attempts.Count == 0 || Attempts.Count != faultAt)
+                return sample;
+
+            var facts = sample.Facts!;
+            return fault switch
+            {
+                "wrong-chair" => sample with { Facts = facts with { CurrentChair = new("private-chair", true) } },
+                "same-revision" => sample with { Facts = facts with { Revision = facts.Revision - 1 } },
+                "stale" => sample with { Facts = facts with { Fresh = false } },
+                "unknown" => sample with { Facts = facts with { Posture = SunnyPosture.Unknown } },
+                "unavailable" => sample with { Facts = null },
+                "wrong-scope" => sample with { Facts = facts with { Scope = Scope with { LoadId = "private-other" } } },
+                "pending" => sample with { Pending = PendingDisposition.Unresolved },
+                "contradictory" => sample with { Facts = facts with { IsSitting = !facts.IsSitting } },
+                _ => sample
+            };
         }
     }
 
