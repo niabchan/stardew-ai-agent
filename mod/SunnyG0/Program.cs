@@ -2,6 +2,15 @@ using System.Net;
 using StardewMCP.Agent;
 using SunnyG0;
 
+if (SunnyG0Request.IsFeedbackMode(args))
+{
+    var feedback = await WithSyntheticFixtureAsync((adapter, facts, recall, cancellation) =>
+        adapter.RunFeedbackAsync(new SyntheticPostureWorld(facts), ReadCredential, recall, cancellation));
+    foreach (var line in feedback.Diagnostics)
+        Console.WriteLine(line);
+    return feedback.Status == RequestStatus.Accepted ? 0 : 1;
+}
+
 if (SunnyG0Request.IsTwoRoundMode(args))
 {
     var bounded = await WithSyntheticFixtureAsync((adapter, facts, recall, cancellation) =>
