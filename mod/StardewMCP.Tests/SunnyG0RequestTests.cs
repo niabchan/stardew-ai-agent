@@ -598,6 +598,290 @@ public sealed class SunnyG0RequestTests
         Assert.True(SunnyG0Request.IsTwoRoundMode(new[] { "--live-two-rounds" }));
     }
 
+    private static SunnyIndoorRecall FeedbackRecall() => new(new SunnyIndoorHistoricalEntry[]
+    {
+        new SunnyIndoorHistoricalEntry.Selection(1, 7, SunnyHistoricalPostureIntention.Sit),
+        new SunnyIndoorHistoricalEntry.ObservedPosture(2, 8, SunnyObservedPosture.Seated, 1)
+    }, new[] { SunnyIndoorInterest.Seating });
+
+    [Theory]
+    [InlineData("q1", "Stay")]
+    [InlineData("q2", "Stand")]
+    public async Task FeedbackOffersVoluntarySuccessorWithSeparateRecall(string secondLabel, string intention)
+    {
+        var bodies = new List<byte[]>();
+        Handler handler = null!;
+        SunnyG0Request adapter = null!;
+        handler = new Handler(_ =>
+        {
+            bodies.Add(handler.Body!);
+            if (bodies.Count == 2)
+                Assert.Equal(RoundStatus.Unavailable, adapter.Observe(Facts with { Revision = 10 },
+                    PendingDisposition.NoUnresolvedWork).Status);
+            return Task.FromResult(Response(Reply("{\"choice\":\"" + (bodies.Count == 1 ? "q2" : secondLabel) + "\"}")));
+        });
+        using (adapter = new SunnyG0Request(Scope, handler))
+        {
+            var world = new FeedbackWorld();
+            var recall = FeedbackRecall();
+            var result = await adapter.RunFeedbackAsync(world, () => FakeKey, recall);
+            Assert.Equal(RequestStatus.Accepted, result.Status);
+            Assert.Equal(FeedbackDisposition.Matched, result.Feedback);
+            Assert.Equal(SelectionResult.PostureSelectedNotExecuted, result.First.Session);
+            Assert.Equal(intention, result.Second!.Intention.ToString());
+            Assert.Equal(new SyntheticSitAttempt(1, new(IndoorIntent.Sit, "synthetic-chair-b"), Scope, 9), result.Attempt);
+            Assert.Equal(1, world.Attempts);
+            Assert.Equal(SunnyPosture.Seated, world.Read().Facts!.Posture);
+            Assert.Equal(2, handler.Sends);
+            Assert.Equal(1414, bodies[0].Length);
+            Assert.All(bodies, body => Assert.InRange(body.Length, 1, SunnyG0Request.MaxRequestBytes));
+            using var firstProjection = ReadFeedbackProjection(bodies[0]);
+            using var secondProjection = ReadFeedbackProjection(bodies[1]);
+            var first = firstProjection.RootElement;
+            var next = secondProjection.RootElement;
+            var current = next.GetProperty("current");
+            Assert.Equal("Seated", current.GetProperty("posture").GetString());
+            Assert.Equal("chair-b", current.GetProperty("currentChair").GetProperty("id").GetString());
+            Assert.Collection(next.GetProperty("offers").EnumerateArray(),
+                offer => Assert.Equal("{\"label\":\"q1\",\"intention\":\"STAY\",\"chairId\":null}", offer.GetRawText()),
+                offer => Assert.Equal("{\"label\":\"q2\",\"intention\":\"STAND\",\"chairId\":\"chair-b\"}", offer.GetRawText()));
+            var history = next.GetProperty("history");
+            Assert.Equal(4, history.GetArrayLength());
+            Assert.Equal(first.GetProperty("history")[0].GetRawText(), history[0].GetRawText());
+            Assert.Equal(first.GetProperty("history")[1].GetRawText(), history[1].GetRawText());
+            Assert.Equal("{\"kind\":\"Selection\",\"sourceKey\":3,\"sourceRevision\":9,\"intention\":\"Sit\",\"disposition\":\"SelectedNotExecuted\"}",
+                history[2].GetRawText());
+            Assert.Equal("{\"kind\":\"ObservedPosture\",\"sourceKey\":4,\"sourceRevision\":10,\"posture\":\"Seated\",\"relatedSelectionKey\":3}",
+                history[3].GetRawText());
+            Assert.Equal("[\"Seating\"]", next.GetProperty("interests").GetRawText());
+            Assert.Equal(2, recall.History.Count);
+            Assert.Contains("episode=2 predecessor=1 revision=10 round=Open", result.Diagnostics);
+            Assert.DoesNotContain(FakeKey, string.Join("\n", result.Diagnostics));
+            Assert.Equal(RequestStatus.AlreadyRun, (await adapter.RunAsync(() => throw new Exception())).Status);
+            Assert.Equal(RequestStatus.AlreadyRun, (await adapter.RunTwoRoundsAsync(Facts,
+                () => throw new Exception(), recall)).Status);
+            Assert.Equal(RequestStatus.AlreadyRun, (await adapter.RunFeedbackAsync(world,
+                () => throw new Exception(), recall)).Status);
+        }
+    }
+
+    [Theory]
+    [InlineData("q1", "Accepted")]
+    [InlineData("invalid", "InvalidDecision")]
+    public async Task FeedbackFirstStayOrRejectedChoiceStops(string label, string status)
+    {
+        var handler = Fake(Reply("{\"choice\":\"" + label + "\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var world = new FeedbackWorld();
+        var result = await adapter.RunFeedbackAsync(world, () => FakeKey, FeedbackRecall());
+        Assert.Equal(status, result.Status.ToString());
+        Assert.Equal(1, handler.Sends);
+        Assert.Equal(0, world.Attempts);
+        Assert.Equal(1, world.Reads);
+        Assert.Null(result.Second);
+    }
+
+    [Theory]
+    [InlineData("ack-only")]
+    [InlineData("wrong-chair")]
+    [InlineData("equal")]
+    [InlineData("older")]
+    [InlineData("stale")]
+    [InlineData("wrong-scope")]
+    [InlineData("unavailable")]
+    [InlineData("unknown")]
+    [InlineData("contradictory")]
+    [InlineData("not-ready")]
+    [InlineData("pending")]
+    [InlineData("clearance-unknown")]
+    [InlineData("precondition")]
+    public async Task FeedbackStopsWhenEvidenceDoesNotAuthorizeContinuation(string fault)
+    {
+        var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var world = new FeedbackWorld(fault);
+        var result = await adapter.RunFeedbackAsync(world, () => FakeKey, FeedbackRecall());
+        Assert.Equal(RequestStatus.FeedbackUnresolved, result.Status);
+        Assert.Equal(fault == "precondition" ? 0 : 1, world.Attempts);
+        Assert.Equal(fault == "precondition" ? null : true, result.Acknowledged);
+        Assert.Equal(1, handler.Sends);
+        Assert.Equal(3, result.Recall!.History.Count);
+        Assert.IsType<SunnyIndoorHistoricalEntry.Selection>(result.Recall.History[2]);
+        Assert.Null(result.SuccessorRound);
+        Assert.Null(result.Second);
+        Assert.Equal(RoundStatus.Unavailable, adapter.Observe(Facts with { Revision = 11 },
+            PendingDisposition.NoUnresolvedWork).Status);
+    }
+
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    public async Task FeedbackCancellationAroundEffectPreservesOnlyEstablishedFacts(int cancelRead, int attempts)
+    {
+        using var cancel = new CancellationTokenSource();
+        var world = new FeedbackWorld(onRead: read =>
+        {
+            if (read == cancelRead)
+                cancel.Cancel();
+        });
+        var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var result = await adapter.RunFeedbackAsync(world, () => FakeKey, FeedbackRecall(), cancel.Token);
+        Assert.Equal(RequestStatus.Cancelled, result.Status);
+        Assert.Equal(attempts, world.Attempts);
+        Assert.Equal(3 + attempts, result.Recall!.History.Count);
+        Assert.Equal(1, handler.Sends);
+        Assert.Null(result.SuccessorRound);
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    public async Task FeedbackDiscardsLateReplyAndRetainsEarlierEvidence(int delayedSend, bool cancelRequest)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var reply = NewReplySource();
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sends = 0;
+        var handler = new Handler(_ =>
+        {
+            if (++sends != delayedSend)
+                return Task.FromResult(Response(Reply("{\"choice\":\"q2\"}")));
+            entered.SetResult(true);
+            return reply.Task;
+        });
+        using var adapter = new SunnyG0Request(Scope, handler,
+            cancelRequest ? TimeSpan.FromSeconds(10) : TimeSpan.FromMilliseconds(500));
+        var world = new FeedbackWorld();
+        var run = adapter.RunFeedbackAsync(world, () => FakeKey, FeedbackRecall(), cancellation.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (cancelRequest)
+            cancellation.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(cancelRequest ? RequestStatus.Cancelled : RequestStatus.Timeout, result.Status);
+        Assert.Null((result.Second ?? result.First).Session);
+        Assert.Equal(delayedSend == 2 ? 4 : null, result.Recall?.History.Count);
+
+        var trace = result.Diagnostics.ToArray();
+        using var late = new DelayedBody(Reply("{\"choice\":\"q2\"}"));
+        reply.SetResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(late) });
+        await late.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(late.Reading.Task.IsCompleted);
+        Assert.Equal(trace, result.Diagnostics.ToArray());
+        Assert.Equal(delayedSend - 1, world.Attempts);
+        Assert.Equal(delayedSend, handler.Sends);
+    }
+
+    [Fact]
+    public async Task FeedbackSecondFailureLeavesFirstEpisodeTerminal()
+    {
+        var sends = 0;
+        var handler = new Handler(_ => Task.FromResult(++sends == 1
+            ? Response(Reply("{\"choice\":\"q2\"}"))
+            : Response("raw-private-error", HttpStatusCode.ServiceUnavailable)));
+        using var adapter = new SunnyG0Request(Scope, handler);
+        var world = new FeedbackWorld();
+        var result = await adapter.RunFeedbackAsync(world, () => FakeKey, FeedbackRecall());
+        Assert.Equal(RequestStatus.ProviderError, result.Status);
+        Assert.Equal(FeedbackDisposition.Matched, result.Feedback);
+        Assert.Equal(4, result.Recall!.History.Count);
+        Assert.Equal(1, world.Attempts);
+        Assert.Equal(2, handler.Sends);
+        Assert.DoesNotContain("raw-private-error", string.Join("\n", result.Diagnostics));
+        Assert.Equal(RoundStatus.Unavailable, adapter.Observe(Facts with { Revision = 11 },
+            PendingDisposition.NoUnresolvedWork).Status);
+    }
+
+    [Theory]
+    [InlineData()]
+    [InlineData("--LIVE-FEEDBACK-ONCE")]
+    [InlineData("--live-feedback-once", "extra")]
+    [InlineData("--live-two-rounds")]
+    [InlineData("--live-once")]
+    public void FeedbackModeRequiresExactSoleOptIn(params string[] args)
+    {
+        Assert.False(SunnyG0Request.IsFeedbackMode(args));
+        Assert.True(SunnyG0Request.IsFeedbackMode(new[] { "--live-feedback-once" }));
+    }
+
+    [Fact]
+    public async Task EarlierModesConsumeSharedFeedbackAdmission()
+    {
+        foreach (var twoRounds in new[] { false, true })
+        {
+            var handler = Fake(Reply("{\"choice\":\"q2\"}"));
+            using var adapter = new SunnyG0Request(Scope, handler);
+            if (twoRounds)
+                await adapter.RunTwoRoundsAsync(Facts, () => FakeKey, FeedbackRecall());
+            else
+            {
+                adapter.Observe(Facts, PendingDisposition.NoUnresolvedWork);
+                await adapter.RunAsync(() => FakeKey);
+            }
+
+            var world = new FeedbackWorld();
+            var feedback = await adapter.RunFeedbackAsync(world, () => throw new Exception(), FeedbackRecall());
+            Assert.Equal(RequestStatus.AlreadyRun, feedback.Status);
+            Assert.Equal(0, world.Reads);
+            Assert.Equal(1, handler.Sends);
+        }
+    }
+
+    private static JsonDocument ReadFeedbackProjection(byte[] body)
+    {
+        using var request = JsonDocument.Parse(body);
+        return JsonDocument.Parse(request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
+    }
+
+    private sealed class FeedbackWorld : SyntheticPostureWorld
+    {
+        private readonly string? fault;
+        private readonly Action<int>? onRead;
+        public int Reads { get; private set; }
+        public int Attempts { get; private set; }
+
+        public FeedbackWorld(string? fault = null, Action<int>? onRead = null) : base(Facts)
+        {
+            this.fault = fault;
+            this.onRead = onRead;
+        }
+
+        public override bool AttemptSit(SyntheticSitAttempt attempt)
+        {
+            Attempts++;
+            return fault == "ack-only" || base.AttemptSit(attempt);
+        }
+
+        public override SyntheticPostureSample Read()
+        {
+            var sample = base.Read();
+            Reads++;
+            onRead?.Invoke(Reads);
+            if (Reads == 2 && fault == "precondition")
+                return sample with { Pending = PendingDisposition.Unresolved };
+            if (Attempts == 0)
+                return sample;
+
+            var facts = sample.Facts!;
+            return fault switch
+            {
+                "wrong-chair" => sample with { Facts = facts with { CurrentChair = new("synthetic-chair-a", true) } },
+                "equal" => sample with { Facts = facts with { Revision = 9 } },
+                "older" => sample with { Facts = facts with { Revision = 8 } },
+                "stale" => sample with { Facts = facts with { Fresh = false } },
+                "wrong-scope" => sample with { Facts = facts with { Scope = Scope with { LoadId = "other" } } },
+                "unavailable" => sample with { Facts = null },
+                "unknown" => sample with { Facts = facts with { Posture = SunnyPosture.Unknown } },
+                "contradictory" => sample with { Facts = facts with { IsSitting = false } },
+                "not-ready" => sample with { Facts = facts with { InteractionReady = null } },
+                "pending" => sample with { Pending = PendingDisposition.Unresolved },
+                "clearance-unknown" => sample with { Pending = PendingDisposition.Unknown },
+                _ => sample
+            };
+        }
+    }
+
     private static void AssertTiming(RequestResult result, bool headersObserved)
     {
         Assert.True(result.Timing.ElapsedMilliseconds >= 0);

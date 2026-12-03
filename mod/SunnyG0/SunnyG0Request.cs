@@ -16,7 +16,7 @@ internal enum RequestStatus
 {
     Offline, InvalidArguments, NoOpenRound, InvalidProjection, RequestTooLarge, MissingCredential,
     AlreadyRun, Cancelled, Timeout, TransportFailure, ProviderError, ResponseTooLarge,
-    InvalidEnvelope, Refused, Incomplete, UnexpectedTool, InvalidDecision, SessionRejected, Accepted
+    InvalidEnvelope, Refused, Incomplete, UnexpectedTool, InvalidDecision, SessionRejected, Accepted, FeedbackUnresolved
 }
 
 internal readonly record struct AttemptTiming(TimeSpan Elapsed, bool HeadersObserved)
@@ -63,7 +63,7 @@ internal sealed record TwoRoundResult(
     }
 }
 
-internal sealed class SunnyG0Request : IDisposable
+internal sealed partial class SunnyG0Request : IDisposable
 {
     internal const int MaxRequestBytes = 2048;
     internal const int EstimatedInputTokenBudget = 4096;
