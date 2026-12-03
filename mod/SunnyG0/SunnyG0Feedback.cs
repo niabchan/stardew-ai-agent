@@ -10,6 +10,7 @@ namespace SunnyG0;
 internal enum FeedbackDisposition { None, CancelledBeforeAttempt, Unresolved, Matched }
 
 internal readonly record struct SyntheticPostureSample(SunnyIndoorFacts? Facts, PendingDisposition Pending);
+internal sealed record SyntheticStandAttempt(int Id, IndoorIntention Selection, SunnyIndoorScope Scope, long Revision);
 internal sealed record SyntheticSitAttempt(int Id, IndoorIntention Selection, SunnyIndoorScope Scope, long Revision);
 
 // Execution mutates an isolated fixture. The observer reads that fixture and its
@@ -18,8 +19,49 @@ internal class SyntheticPostureWorld
 {
     private SunnyIndoorFacts facts;
     private bool pending;
+    private static readonly SunnyWeather[] WeatherEvents = { SunnyWeather.Rain, SunnyWeather.Sunny };
+    private int weatherChanges;
+    private readonly string? furnitureId;
+    private readonly SunnyAffordance furniture;
 
-    public SyntheticPostureWorld(SunnyIndoorFacts initial) => facts = initial;
+    public SyntheticPostureWorld(SunnyIndoorFacts initial)
+    {
+        facts = initial;
+        furnitureId = initial.CandidateChairId;
+        furniture = initial.CandidateChair;
+    }
+
+    public void AdvanceEquivalentSample() => facts = facts with { Revision = facts.Revision + 1 };
+
+    public bool TryAdvanceWeather()
+    {
+        if (weatherChanges == WeatherEvents.Length)
+            return false;
+
+        facts = facts with { Revision = facts.Revision + 1, Weather = WeatherEvents[weatherChanges++] };
+        return true;
+    }
+
+    public virtual bool AttemptStand(SyntheticStandAttempt attempt)
+    {
+        if (pending || attempt.Scope != facts.Scope || attempt.Revision != facts.Revision ||
+            facts.Posture != SunnyPosture.Seated || facts.CurrentChair.Present != true ||
+            attempt.Selection != new IndoorIntention(IndoorIntent.Stand, facts.CurrentChair.Id))
+            return false;
+
+        pending = true;
+        facts = facts with
+        {
+            Revision = facts.Revision + 1,
+            Posture = SunnyPosture.Standing,
+            IsSitting = false,
+            CurrentChair = new(null, false),
+            CandidateChairId = furnitureId,
+            CandidateChair = furniture
+        };
+        pending = false;
+        return true;
+    }
 
     public virtual SyntheticPostureSample Read() => new(facts,
         pending ? PendingDisposition.Unresolved : PendingDisposition.NoUnresolvedWork);
@@ -141,18 +183,16 @@ internal sealed partial class SunnyG0Request
         var attempt = new SyntheticSitAttempt(1, sit, batch.Scope, batch.Revision);
         var acknowledged = world.AttemptSit(attempt);
         var feedback = world.Read();
-        var observed = feedback.Facts is { } after ? SunnyIndoorObservation.Project(batch.Scope, after) : null;
+        var observed = ProjectFeedback(batch, feedback);
         result = result with
         {
             Attempt = attempt, Acknowledged = acknowledged, Observed = observed, ObservedPending = feedback.Pending
         };
-        if (observed is not { Revision: 10, ChoiceFacts: { ReadyForInteraction: true, Posture: SunnyPosture.Seated } } ||
-            observed.ChoiceFacts.CurrentChair != new SunnyChair(sit.ChairId, true) ||
-            feedback.Pending != PendingDisposition.NoUnresolvedWork)
+        if (!MatchesFeedback(batch, sit, feedback, observed))
             return result with { Feedback = FeedbackDisposition.Unresolved };
 
         var updatedRecall = new SunnyIndoorRecall(history.Append(
-            new SunnyIndoorHistoricalEntry.ObservedPosture(4, observed.Revision, SunnyObservedPosture.Seated,
+            new SunnyIndoorHistoricalEntry.ObservedPosture(4, observed!.Revision, SunnyObservedPosture.Seated,
                 selection.SourceKey)), recall.Interests);
         result = result with { Feedback = FeedbackDisposition.Matched, Recall = updatedRecall };
         if (cancellation.IsCancellationRequested)
@@ -171,5 +211,22 @@ internal sealed partial class SunnyG0Request
 
         var second = await SendAsync(successorHandoff, readCredential, cancellation).ConfigureAwait(false);
         return result with { SuccessorRound = successorRound, Second = second };
+    }
+
+    private static SunnyIndoorObservation? ProjectFeedback(IndoorOfferBatch batch, SyntheticPostureSample feedback) =>
+        feedback.Facts is { } facts ? SunnyIndoorObservation.Project(batch.Scope, facts) : null;
+
+    private static bool MatchesFeedback(IndoorOfferBatch batch, IndoorIntention intention,
+        SyntheticPostureSample feedback, SunnyIndoorObservation? observed)
+    {
+        if (observed is not { ChoiceFacts.ReadyForInteraction: true } ||
+            observed.Revision != batch.Revision + 1 || feedback.Pending != PendingDisposition.NoUnresolvedWork)
+            return false;
+
+        return intention.Intent == IndoorIntent.Sit
+            ? observed.ChoiceFacts.Posture == SunnyPosture.Seated &&
+              observed.ChoiceFacts.CurrentChair == new SunnyChair(intention.ChairId, true)
+            : observed.ChoiceFacts.Posture == SunnyPosture.Standing &&
+              observed.ChoiceFacts.CurrentChair == new SunnyChair(null, false);
     }
 }
