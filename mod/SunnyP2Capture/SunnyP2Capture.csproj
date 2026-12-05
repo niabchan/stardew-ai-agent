@@ -10,6 +10,9 @@
   <ItemGroup>
     <Compile Include="PassiveP2Source.cs" />
     <Compile Include="CaptureWindow.cs" />
+    <Compile Include="PilotAdmission.cs" />
+    <Compile Include="PilotEntry.cs" />
+    <Compile Include="PilotReadout.cs" />
     <Compile Include="../StardewMCP/Agent/SunnyIndoorObservation.cs" Link="SunnyIndoorObservation.cs" />
     <Reference Include="Stardew Valley" HintPath="$(SunnyGameReferences)/Stardew Valley.dll" Private="false" />
     <Reference Include="StardewModdingAPI" HintPath="$(SunnyGameReferences)/StardewModdingAPI.dll" Private="false" />
