@@ -12,6 +12,7 @@ internal readonly record struct CaptureDiagnostic(
 internal sealed class CaptureWindow
 {
     internal const int P2Screen = 1;
+    internal const uint SampleCadenceTicks = 45;
     internal static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
     internal static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(1);
     private const int SampleLimit = 5;
@@ -43,6 +44,15 @@ internal sealed class CaptureWindow
     {
         if (Active && (now < _lastSeen || now - _started >= Lifetime || now - _lastSeen > MaxAge))
             Close();
+    }
+
+    internal CaptureDiagnostic? ReadLatest(int screen, TimeSpan now)
+    {
+        if (screen != P2Screen)
+            return null;
+
+        CheckDeadline(now);
+        return Active ? Latest : null;
     }
 
     internal bool Observe(int screen, SunnyIndoorFacts facts, TimeSpan capturedAt, TimeSpan now,

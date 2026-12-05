@@ -8,14 +8,15 @@ using StardewValley.Objects;
 
 namespace SunnyP2Capture;
 
-// Unwired entry point. A separately reviewed owner would attach on the game thread
-// before host load, and explicitly admit a manually established P2 for that load.
+// Passive game-thread source. Admission and rendering are owned by PilotEntry.
 internal sealed class PassiveP2Source : IDisposable
 {
     private readonly IModEvents _events;
     private readonly int _gameThread = Environment.CurrentManagedThreadId;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly CaptureWindow _window = new();
+    private Action? _stopped;
+    private Game1? _instance;
     private Farmer? _farmer;
     private GameLocation? _scene;
     private Furniture? _chair;
@@ -23,17 +24,28 @@ internal sealed class PassiveP2Source : IDisposable
     private SunnyIndoorScope _scope;
     private long _lastTick = -1;
     private long _farmerId;
+    private ulong _saveId;
 
-    internal PassiveP2Source(IModEvents events)
+    internal PassiveP2Source(IModEvents events, Action stopped)
     {
         _events = events;
-        events.GameLoop.SaveLoaded += OnSaveLoaded;
-        events.GameLoop.ReturnedToTitle += OnTitle;
-        events.GameLoop.UpdateTicked += OnTick;
-        events.Player.Warped += OnWarped;
+        _stopped = stopped;
+        try
+        {
+            events.GameLoop.SaveLoaded += OnSaveLoaded;
+            events.GameLoop.ReturnedToTitle += OnTitle;
+            events.GameLoop.UpdateTicked += OnTick;
+            events.Player.Warped += OnWarped;
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     internal string? HostLoad { get; private set; }
+    internal bool Active => _window.Active;
 
     // Call from the approved screen 1 game-thread context. expectedFarmerId must
     // come from independent evidence for this manually joined P2 and host load.
@@ -46,7 +58,7 @@ internal sealed class PassiveP2Source : IDisposable
 
         var farmer = Context.IsWorldReady ? Game1.player : null;
         var scene = Context.IsWorldReady ? Game1.currentLocation : null;
-        if (!Context.IsSplitScreen || !Context.HasScreenId(CaptureWindow.P2Screen) ||
+        if (!HasOnlyPilotScreens() || Context.IsMainPlayer || Game1.uniqueIDForThisGame != _saveId ||
             farmer is null || !farmer.IsLocalPlayer || farmer.UniqueMultiplayerID != expectedFarmerId ||
             scene is null || scene.IsOutdoors || scene.IsTemporary ||
             InTransition())
@@ -62,6 +74,7 @@ internal sealed class PassiveP2Source : IDisposable
             return false;
         }
 
+        _instance = Game1.game1;
         _farmer = farmer;
         _farmerId = expectedFarmerId;
         _scene = scene;
@@ -75,10 +88,22 @@ internal sealed class PassiveP2Source : IDisposable
 
         if (Context.ScreenId == 0)
         {
-            if (HostLoad is not null || !Context.IsMainPlayer)
-                Dispose();
-            else
+            try
+            {
+                if (HostLoad is not null || !Context.IsMainPlayer || !Context.IsWorldReady ||
+                    Game1.uniqueIDForThisGame == 0)
+                {
+                    Dispose();
+                    return;
+                }
+
+                _saveId = Game1.uniqueIDForThisGame;
                 HostLoad = Alias();
+            }
+            catch
+            {
+                Dispose();
+            }
         }
         else if (Context.ScreenId == CaptureWindow.P2Screen && _window.Active)
             Dispose();
@@ -106,7 +131,8 @@ internal sealed class PassiveP2Source : IDisposable
         {
             var now = _clock.Elapsed;
             _window.CheckDeadline(now);
-            if (_window.Closed || !Context.IsSplitScreen || !Context.HasScreenId(CaptureWindow.P2Screen))
+            if (_window.Closed || !HasOnlyPilotScreens() ||
+                (screen == 0 && (!Context.IsMainPlayer || !Context.IsWorldReady || Game1.uniqueIDForThisGame != _saveId)))
             {
                 Dispose();
                 return;
@@ -116,21 +142,18 @@ internal sealed class PassiveP2Source : IDisposable
             if (screen != CaptureWindow.P2Screen)
                 return;
 
-            var farmer = _farmer;
-            var scene = _scene;
-            if (!Context.IsWorldReady || farmer is null || scene is null || !farmer.IsLocalPlayer ||
-                farmer.UniqueMultiplayerID != _farmerId || !ReferenceEquals(Game1.player, farmer) || !ReferenceEquals(Game1.currentLocation, scene) ||
-                scene.IsOutdoors || scene.IsTemporary || InTransition())
+            if (!MatchesBoundP2())
             {
                 Dispose();
                 return;
             }
 
-            // Check scope on every P2 tick. Only collect facts on the sampled ticks.
-            if (e.Ticks > _lastTick && e.IsMultipleOf(15))
+            // Check scope on every P2 tick. A cadence below the freshness limit
+            // allows four readable intervals without keeping the fifth sample.
+            if (e.Ticks > _lastTick && e.IsMultipleOf(CaptureWindow.SampleCadenceTicks))
             {
                 _lastTick = e.Ticks;
-                Capture(farmer, scene, now, e.Ticks);
+                Capture(_farmer!, _scene!, now, e.Ticks);
             }
             if (_window.Closed)
                 Dispose();
@@ -141,6 +164,36 @@ internal sealed class PassiveP2Source : IDisposable
             Dispose();
         }
     }
+
+    internal CaptureDiagnostic? ReadDisplay()
+    {
+        RequireGameThread();
+        if (Context.ScreenId != CaptureWindow.P2Screen || !_window.Active)
+            return null;
+
+        if (!HasOnlyPilotScreens() || !MatchesBoundP2())
+        {
+            Dispose();
+            return null;
+        }
+
+        var diagnostic = _window.ReadLatest(Context.ScreenId, _clock.Elapsed);
+        if (_window.Closed)
+            Dispose();
+        return diagnostic;
+    }
+
+    internal static bool HasOnlyPilotScreens() =>
+        Context.IsSplitScreen && Context.HasScreenId(CaptureWindow.P2Screen) &&
+        GameRunner.instance.gameInstances.Count == 2 && !Context.HasRemotePlayers;
+
+    private bool MatchesBoundP2() =>
+        Context.IsWorldReady && HostLoad is not null && HostLoad == _scope.LoadId && Game1.uniqueIDForThisGame == _saveId &&
+        _instance is not null && ReferenceEquals(Game1.game1, _instance) &&
+        _farmer is not null && _farmer.IsLocalPlayer && _farmer.UniqueMultiplayerID == _farmerId &&
+        ReferenceEquals(Game1.player, _farmer) &&
+        _scene is not null && ReferenceEquals(Game1.currentLocation, _scene) &&
+        !_scene.IsOutdoors && !_scene.IsTemporary && !InTransition();
 
     private void Capture(Farmer farmer, GameLocation scene, TimeSpan capturedAt, uint tick)
     {
@@ -176,7 +229,7 @@ internal sealed class PassiveP2Source : IDisposable
     private static bool InTransition() =>
         Game1.activeClickableMenu is not null || Game1.dialogueUp || Game1.isWarping ||
         Game1.fadeToBlack || Game1.eventUp || Game1.farmEvent is not null ||
-        Game1.newDay || Game1.newDaySync?.hasInstance() == true;
+        Game1.newDay || Game1.newDaySync?.hasInstance() == true || Game1.currentMinigame is not null;
 
     private static SunnyWeather ReadWeather(GameLocation scene)
     {
@@ -202,17 +255,25 @@ internal sealed class PassiveP2Source : IDisposable
     public void Dispose()
     {
         RequireGameThread();
-        _events.GameLoop.SaveLoaded -= OnSaveLoaded;
-        _events.GameLoop.ReturnedToTitle -= OnTitle;
-        _events.GameLoop.UpdateTicked -= OnTick;
-        _events.Player.Warped -= OnWarped;
+        var stopped = _stopped;
+        if (stopped is null)
+            return;
+
+        _stopped = null;
         _window.Close();
+        _instance = null;
         _farmer = null;
         _farmerId = 0;
+        _saveId = 0;
         _scene = null;
         _chair = null;
         _chairAlias = null;
         HostLoad = null;
         _scope = default;
+        _events.GameLoop.SaveLoaded -= OnSaveLoaded;
+        _events.GameLoop.ReturnedToTitle -= OnTitle;
+        _events.GameLoop.UpdateTicked -= OnTick;
+        _events.Player.Warped -= OnWarped;
+        stopped();
     }
 }

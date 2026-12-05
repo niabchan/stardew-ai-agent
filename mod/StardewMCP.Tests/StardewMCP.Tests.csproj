@@ -38,6 +38,8 @@
     <Compile Include="../SunnyG0/SunnyG0BoundedLife.cs" Link="SunnyG0/SunnyG0BoundedLife.cs" />
     <Compile Include="../SunnyG0/SunnyG0Feedback.cs" Link="SunnyG0/SunnyG0Feedback.cs" />
     <Compile Include="../SunnyP2Capture/CaptureWindow.cs" Link="SunnyP2Capture/CaptureWindow.cs" />
+    <Compile Include="../SunnyP2Capture/PilotAdmission.cs" Link="SunnyP2Capture/PilotAdmission.cs" />
+    <Compile Include="../SunnyP2Capture/PilotReadout.cs" Link="SunnyP2Capture/PilotReadout.cs" />
     <Compile Include="..\StardewMCP\PathSearch.cs" Link="Mod\PathSearch.cs" />
     <Compile Include="..\StardewMCP\Agent\ToolDef.cs" Link="Mod\ToolDef.cs" />
     <Compile Include="..\StardewMCP\Agent\ToolArgs.cs" Link="Mod\ToolArgs.cs" />
