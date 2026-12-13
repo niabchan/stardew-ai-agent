@@ -33,3 +33,5 @@ jobs:
         with:
           dotnet-version: 6.0.x
       - run: dotnet test mod/StardewMCP.Tests
+      - name: Sunny Companion C01-C07 (game-free)
+        run: dotnet test mod/Sunny.Companion.Tests --logger "console;verbosity=normal"
