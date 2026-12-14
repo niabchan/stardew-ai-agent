@@ -12,13 +12,20 @@ namespace Sunny.Companion.Mod;
 // Compile-only candidate. No manifest or deployment target. The game owns the NPC.
 public sealed class ModEntry : StardewModdingAPI.Mod
 {
+    private static readonly TrialGate Gate = new();
+
     public override void Entry(IModHelper helper)
     {
+        // No trusted pre-load evidence or approval is wired. Stay inert.
+        if (!Gate.Begin(null, null))
+            return;
         helper.Events.Content.AssetRequested += OnAssetRequested;
     }
 
     private static void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
     {
+        if (!Gate.Check(null))
+            return;
         var name = e.NameWithoutLocale;
         if (name.IsEquivalentTo("Data/Locations"))
             e.Edit(asset =>
