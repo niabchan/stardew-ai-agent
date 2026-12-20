@@ -8,7 +8,7 @@
   <ItemGroup>
     <Compile Include="ModEntry.cs" />
     <ProjectReference Include="../Sunny.Companion.Core/Sunny.Companion.Core.csproj" />
-    <None Include="assets/*.png;assets/*.tmx" />
+    <None Include="assets/*.png;assets/*.tmx;assets/FarmArch.json" />
     <GameAssembly Include="Stardew Valley;StardewValley.GameData;StardewModdingAPI;MonoGame.Framework;xTile" />
     <Reference Include="Stardew Valley" HintPath="$(SunnyGameReferences)/Stardew Valley.dll" Private="false" />
     <Reference Include="StardewValley.GameData" HintPath="$(SunnyGameReferences)/StardewValley.GameData.dll" Private="false" />

@@ -29,3 +29,24 @@ The plan is a distance summary. Equal summaries do not prove identical
 paths or authorize transit. Real placement, save persistence, movement
 locks, recovery for a stranded visitor and NPC travel on Farm remain open.
 Keep #137 closed. No runtime, deployment, save access or model calls.
+
+## Garden gate asset
+
+![Enlarged original pixel art on a sample green background](FarmArch-preview.png)
+
+[FarmArch.json](assets/FarmArch.json) is an isolated proposed Data/Buildings entry.
+The proposed texture key Buildings/Niabchan_SunnyArch maps to
+[assets/FarmArch.png](assets/FarmArch.png), a transparent 48 by 64 sprite.
+The bottom row occupies three tiles. The roof extends three rows upward.
+The centre tile at offset (1,0) is the proposed human door. Reserve the
+front tile (1,1) as well. Check overhead visibility separately.
+The proposed global location is the existing Yard. BuildCondition is FALSE.
+No data or texture handler is registered for the gate.
+
+ArchLayout.Place checks vacant placement tiles. After placement the caller
+must remove the footprint from the walkable farm set. PreviewWarps returns
+a string only for the original yard warp and a matching offline visit.
+Tests use the real yard and a synthetic farm, including relocation and
+double application. Run dotnet test mod/Sunny.Companion.Tests.
+No game deserialization, door click, return bounce, building persistence
+or duplicate-building prevention is proven. Keep the trial closed.
