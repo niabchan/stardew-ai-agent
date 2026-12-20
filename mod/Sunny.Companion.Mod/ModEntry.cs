@@ -20,6 +20,57 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
         if (!Gate.Begin(null, null))
             return;
         helper.Events.Content.AssetRequested += OnAssetRequested;
+        helper.Events.GameLoop.SaveLoaded += OnLoaded;
+        helper.Events.GameLoop.OneSecondUpdateTicked += OnSample;
+        helper.Events.GameLoop.ReturnedToTitle += OnTitle;
+        helper.Events.World.BuildingListChanged += OnBuildings;
+    }
+
+    private readonly WorldCycle cycle = new(Gate);
+    private long generation;
+    private static TrialEvidence? Evidence() => null;
+
+    private void OnLoaded(object? sender, SaveLoadedEventArgs e)
+    {
+        if (!cycle.Loaded(++generation, Evidence()))
+            Detach();
+    }
+
+    private void OnSample(object? sender, OneSecondUpdateTickedEventArgs e)
+    {
+        if (cycle.Phase == WorldPhase.Loading)
+            return;
+        if (!Gate.Check(Evidence()))
+        {
+            Detach();
+            return;
+        }
+        try
+        {
+            var sample = FarmReader.Capture(generation);
+            // Discard the preview. No cached target and no warp dispatch.
+            _ = cycle.Sample(Evidence(), sample, sample is null ? null : ReadGate());
+            if (cycle.Phase == WorldPhase.Stopped)
+                Detach();
+        }
+        catch
+        {
+            Detach();
+            throw;
+        }
+    }
+
+    private void OnBuildings(object? sender, BuildingListChangedEventArgs e) => cycle.Invalidate();
+    private void OnTitle(object? sender, ReturnedToTitleEventArgs e) => Detach();
+
+    private void Detach()
+    {
+        cycle.Stop();
+        Helper.Events.Content.AssetRequested -= OnAssetRequested;
+        Helper.Events.GameLoop.SaveLoaded -= OnLoaded;
+        Helper.Events.GameLoop.OneSecondUpdateTicked -= OnSample;
+        Helper.Events.GameLoop.ReturnedToTitle -= OnTitle;
+        Helper.Events.World.BuildingListChanged -= OnBuildings;
     }
 
     private void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
@@ -64,7 +115,7 @@ public sealed partial class ModEntry : StardewModdingAPI.Mod
         else if (name.IsEquivalentTo($"Maps/{Cottage.Home}"))
             e.LoadFromModFile<Map>("assets/Home.tmx", AssetLoadPriority.Exclusive);
         else if (name.IsEquivalentTo($"Maps/{Cottage.Yard}"))
-            RequestYard(e);
+            e.LoadFrom(() => Checked(() => Helper.ModContent.Load<Map>("assets/Yard.tmx")), AssetLoadPriority.Exclusive);
         else if (name.IsEquivalentTo($"Characters/{Cottage.Actor}"))
             e.LoadFromModFile<Texture2D>("assets/Sunny.png", AssetLoadPriority.Exclusive);
         else if (name.IsEquivalentTo($"Portraits/{Cottage.Actor}"))
