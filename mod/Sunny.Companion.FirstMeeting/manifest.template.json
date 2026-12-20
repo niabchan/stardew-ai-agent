@@ -1,0 +1,9 @@
+{
+  "Name": "Sunny First Meeting",
+  "Author": "Niabchan",
+  "Version": "0.1.0",
+  "Description": "Isolated visual rehearsal for one morning on the farm.",
+  "UniqueID": "Niabchan.SunnyFirstMeeting",
+  "EntryDll": "Sunny.Companion.FirstMeeting.dll",
+  "MinimumApiVersion": "4.5.2"
+}

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultItems>false</EnableDefaultItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="ModEntry.cs" />
+    <ProjectReference Include="../Sunny.Companion.Core/Sunny.Companion.Core.csproj" />
+    <None Include="../Sunny.Companion.Mod/assets/Sunny.png;../Sunny.Companion.Mod/assets/Portrait.png" Link="assets/%(Filename)%(Extension)" />
+    <GameAssembly Include="Stardew Valley;StardewValley.GameData;StardewModdingAPI;MonoGame.Framework;xTile" />
+    <Reference Include="Stardew Valley" HintPath="$(SunnyGameReferences)/Stardew Valley.dll" Private="false" />
+    <Reference Include="StardewValley.GameData" HintPath="$(SunnyGameReferences)/StardewValley.GameData.dll" Private="false" />
+    <Reference Include="StardewModdingAPI" HintPath="$(SunnyGameReferences)/StardewModdingAPI.dll" Private="false" />
+    <Reference Include="MonoGame.Framework" HintPath="$(SunnyGameReferences)/MonoGame.Framework.dll" Private="false" />
+    <Reference Include="xTile" HintPath="$(SunnyGameReferences)/xTile.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(SunnyGameReferences)' == '' Or !Exists('$(SunnyGameReferences)/%(GameAssembly.Identity).dll')"
+           Text="Compile only with supplied game references. Missing %(GameAssembly.Identity).dll." />
+  </Target>
+</Project>
