@@ -1,0 +1,13 @@
+{
+  "Niabchan_SunnyArch": {
+    "Name": "Sunny's Garden Gate",
+    "Description": "A wooden gate to the little yard outside Sunny's cottage.",
+    "Texture": "Buildings/Niabchan_SunnyArch",
+    "SourceRect": { "X": 0, "Y": 0, "Width": 48, "Height": 64 },
+    "Size": { "X": 3, "Y": 1 },
+    "HumanDoor": { "X": 1, "Y": 0 },
+    "NonInstancedIndoorLocation": "Niabchan_SunnyYard",
+    "BuildCondition": "FALSE",
+    "DrawShadow": false
+  }
+}

@@ -8,7 +8,7 @@
     <RollForward>Major</RollForward>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="../Sunny.Companion.Mod/assets/*.tmx;../Sunny.Companion.Mod/assets/*.png" Link="assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../Sunny.Companion.Mod/assets/*.tmx;../Sunny.Companion.Mod/assets/*.png;../Sunny.Companion.Mod/assets/FarmArch.json" Link="assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Sunny.Companion.Core/Sunny.Companion.Core.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
     <PackageReference Include="xunit" Version="2.6.2" />
