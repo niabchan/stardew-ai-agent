@@ -6,7 +6,7 @@
     <EnableDefaultItems>false</EnableDefaultItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="ModEntry.cs" />
+    <Compile Include="ModEntry.cs;GardenGate.cs" />
     <ProjectReference Include="../Sunny.Companion.Core/Sunny.Companion.Core.csproj" />
     <None Include="assets/*.png;assets/*.tmx;assets/FarmArch.json" />
     <GameAssembly Include="Stardew Valley;StardewValley.GameData;StardewModdingAPI;MonoGame.Framework;xTile" />

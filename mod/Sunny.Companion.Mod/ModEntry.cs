@@ -10,7 +10,7 @@ using xTile;
 namespace Sunny.Companion.Mod;
 
 // Compile-only candidate. No manifest or deployment target. The game owns the NPC.
-public sealed class ModEntry : StardewModdingAPI.Mod
+public sealed partial class ModEntry : StardewModdingAPI.Mod
 {
     private static readonly TrialGate Gate = new();
 
@@ -22,12 +22,16 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         helper.Events.Content.AssetRequested += OnAssetRequested;
     }
 
-    private static void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
+    private void OnAssetRequested(object? sender, AssetRequestedEventArgs e)
     {
         if (!Gate.Check(null))
             return;
         var name = e.NameWithoutLocale;
-        if (name.IsEquivalentTo("Data/Locations"))
+        if (name.IsEquivalentTo("Data/Buildings"))
+            e.Edit(asset => RegisterBuilding(asset));
+        else if (name.IsEquivalentTo(ArchLayout.Texture))
+            e.LoadFrom(() => Checked(LoadGate), AssetLoadPriority.Exclusive);
+        else if (name.IsEquivalentTo("Data/Locations"))
             e.Edit(asset =>
             {
                 var locations = asset.AsDictionary<string, LocationData>().Data;
@@ -60,7 +64,7 @@ public sealed class ModEntry : StardewModdingAPI.Mod
         else if (name.IsEquivalentTo($"Maps/{Cottage.Home}"))
             e.LoadFromModFile<Map>("assets/Home.tmx", AssetLoadPriority.Exclusive);
         else if (name.IsEquivalentTo($"Maps/{Cottage.Yard}"))
-            e.LoadFromModFile<Map>("assets/Yard.tmx", AssetLoadPriority.Exclusive);
+            RequestYard(e);
         else if (name.IsEquivalentTo($"Characters/{Cottage.Actor}"))
             e.LoadFromModFile<Texture2D>("assets/Sunny.png", AssetLoadPriority.Exclusive);
         else if (name.IsEquivalentTo($"Portraits/{Cottage.Actor}"))
